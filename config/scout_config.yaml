@@ -1,0 +1,96 @@
+# ==============================================================================
+# NIDAR SCOUT DRONE - EMBEDDED CONFIGURATION FILE
+# All flight, hardware connection, camera, and model parameters are defined here.
+# You can modify any value here without touching any Python code.
+# ==============================================================================
+
+connection:
+  # MAVLink connection to Flight Controller (Pixhawk / Cube Orange)
+  # Options:
+  #   - Direct USB to Cube Orange: "/dev/ttyACM0" (or "/dev/ttyACM1")
+  #   - GPIO UART: "/dev/serial0" (or "/dev/ttyAMA0")
+  #   - USB-to-UART Adapter: "/dev/ttyUSB0"
+  #   - SITL / Simulation: "udp:127.0.0.1:14550"
+  #   - Auto-detect connected port: "auto"
+  port: "/dev/ttyACM0"
+  
+  # Baud rate: Common values are 115200 (typical for USB/UART) or 921600 (high-speed companion UART)
+  baudrate: 115200
+  
+  # Heartbeat timeout in seconds
+  timeout_s: 3.0
+  
+  # Fallback to simulated telemetry if no flight controller is physically connected (bench testing)
+  fallback_if_unconnected: true
+
+flight:
+  # Target flight parameters (used for bench simulation or when telemetry sensors are warming up)
+  # NOTE: During actual flight, real altitude, attitude, and speed are read directly from Pixhawk sensors!
+  default_altitude_agl_m: 20.0     # Height above ground level in meters
+  default_speed_mps: 5.0          # Cruise ground speed in m/s (5 m/s = 18 km/h)
+  origin_lat: 17.385044           # Default benchmark latitude (Hyderabad test field)
+  origin_lon: 78.486671           # Default benchmark longitude
+
+camera:
+  # Video source:
+  #   - 0: Default USB camera / CSI Pi Camera /dev/video0
+  #   - 1: Secondary camera
+  #   - "data/test_people.mp4": Test video file
+  source: 0
+  
+  # Resolution (pixels)
+  width: 1280
+  height: 720
+  
+  # Camera mount angle relative to horizontal drone frame
+  #   0.0  = horizontal / forward-looking
+  #  -30.0 = 30° tilted down below horizon (standard scout angle)
+  #  -45.0 = 45° oblique
+  #  -90.0 = nadir (pointing straight down)
+  mount_pitch_deg: -30.0
+  mount_roll_deg: 0.0
+  mount_yaw_deg: 0.0
+  
+  # Lens Horizontal Field of View (HFOV) in degrees
+  # Standard wide angle is 120.0, normal lens is 70-85
+  hfov_deg: 120.0
+
+detection:
+  # Path to lightweight ONNX model
+  # Options: "models/yolo11n_480.onnx" (fastest, lower CPU) or "models/yolo11n_640.onnx" (higher resolution)
+  model_path: "models/yolo11n_480.onnx"
+  
+  # Confidence threshold for human detection [0.0 to 1.0]
+  confidence_threshold: 0.35
+  
+  # Non-Maximum Suppression (NMS) IoU threshold
+  nms_threshold: 0.45
+  
+  # Number of CPU threads for ONNX runtime (set to 4 for Quad-Core Raspberry Pi 4/5)
+  cpu_threads: 4
+  
+  # Target inference FPS (throttles inference loop to keep Pi CPU cool & prevent thermal throttling)
+  target_fps: 10.0
+
+geotagging:
+  # Deduplication radius in meters (detections closer than this are merged into the same survivor)
+  dedup_radius_m: 12.0
+  
+  # Minimum consecutive detections before survivor status is confirmed
+  min_detections_to_confirm: 3
+  
+  # Maximum usable raycasting range in meters (rays hitting ground further than this are discarded)
+  max_usable_range_m: 75.0
+
+output:
+  # Output folder for live survivor target files and logs
+  directory: "output"
+  live_json_filename: "survivors_live.json"
+  live_csv_filename: "survivors_live.csv"
+  
+  # Headless mode (true = no OpenCV GUI window, necessary for SSH/flight)
+  headless: true
+  
+  # Record annotated video
+  record_video: false
+  video_filename: "scout_mission.mp4"

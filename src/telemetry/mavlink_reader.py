@@ -1,0 +1,283 @@
+"""
+Real-time MAVLink Telemetry Reader for Raspberry Pi & Pixhawk / Cube Orange
+Runs an asynchronous background thread polling MAVLink over USB (/dev/ttyACM0), UART (/dev/serial0), or UDP.
+Maintains a thread-safe, zero-latency telemetry cache with GPS, Attitude, Altitude, and Ground Speed.
+"""
+
+import time
+import math
+import glob
+import threading
+from typing import Optional, List
+from ..core.types import Telemetry
+from .base import BaseTelemetryReader
+
+
+def find_available_serial_ports() -> List[str]:
+    """Scans and returns available serial devices on Linux and Windows."""
+    ports = []
+    try:
+        import serial.tools.list_ports
+        for p in serial.tools.list_ports.comports():
+            desc = f"{p.device} ({p.description})"
+            ports.append(p.device)
+    except Exception:
+        # Fallback to filesystem globbing on Linux
+        ports = glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*") + glob.glob("/dev/serial*")
+    return ports
+
+
+class PixhawkMavlinkReader(BaseTelemetryReader):
+    """
+    Companion computer MAVLink reader for Pixhawk / Cube Orange flight controller.
+    Runs a non-blocking background thread so inference never starves telemetry.
+    Supports USB (/dev/ttyACM0), UART (/dev/serial0), FTDI (/dev/ttyUSB0), UDP, or Auto-detect.
+    """
+
+    def __init__(
+        self,
+        connection_string: str = "/dev/ttyACM0",
+        baudrate: int = 115200,
+        stream_rate_hz: int = 20,
+        default_altitude_m: float = 20.0,
+        default_speed_mps: float = 5.0,
+        origin_lat: float = 17.385044,
+        origin_lon: float = 78.486671,
+        mock_if_missing: bool = True,
+        timeout_s: float = 3.0,
+    ):
+        self.connection_string = connection_string
+        self.baudrate = baudrate
+        self.stream_rate_hz = stream_rate_hz
+        self.default_altitude_m = default_altitude_m
+        self.default_speed_mps = default_speed_mps
+        self.origin_lat = origin_lat
+        self.origin_lon = origin_lon
+        self.mock_if_missing = mock_if_missing
+        self.timeout_s = timeout_s
+
+        self._lock = threading.Lock()
+        self._running = False
+        self._thread: Optional[threading.Thread] = None
+        self._master = None
+        self.is_connected = False
+        self.actual_port = None
+
+        # Latest telemetry snapshot
+        self._latest_telemetry: Optional[Telemetry] = None
+        self._telemetry_history: List[Telemetry] = []
+
+        # Internal state registers (dynamically updated from real sensors)
+        self._lat: float = origin_lat
+        self._lon: float = origin_lon
+        self._alt_agl: float = default_altitude_m
+        self._roll_deg: float = 0.0
+        self._pitch_deg: float = 0.0
+        self._yaw_deg: float = 0.0
+        self._ground_speed: float = default_speed_mps
+        self._gps_fix_type: int = 0
+        self._satellites: int = 0
+        self._last_msg_time: float = 0.0
+
+    def start(self):
+        """Starts the background MAVLink receiver thread."""
+        if self._running:
+            return
+        self._running = True
+        self._thread = threading.Thread(target=self._run_receiver, daemon=True, name="MAVLink-Receiver")
+        self._thread.start()
+
+    def stop(self):
+        """Stops the receiver thread and closes connection."""
+        self._running = False
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        if self._master:
+            try:
+                self._master.close()
+            except Exception:
+                pass
+            self._master = None
+
+    def _attempt_connection_to_port(self, port_str: str) -> bool:
+        try:
+            from pymavlink import mavutil
+            print(f"[MAVLink] Connecting to Flight Controller on: {port_str} (baud: {self.baudrate})...")
+            self._master = mavutil.mavlink_connection(port_str, baud=self.baudrate)
+            
+            # Wait for heartbeat with specified timeout
+            hb = self._master.wait_heartbeat(timeout=self.timeout_s)
+            if hb:
+                self.is_connected = True
+                self.actual_port = port_str
+                print(f"\033[92m[MAVLink] Heartbeat acquired on {port_str}! (System ID: {self._master.target_system}, Component: {self._master.target_component})\033[0m")
+                
+                # Request telemetry streams
+                # Stream EXTRA1: ATTITUDE (roll, pitch, yaw)
+                self._master.mav.request_data_stream_send(
+                    self._master.target_system, self._master.target_component,
+                    mavutil.mavlink.MAV_DATA_STREAM_EXTRA1, self.stream_rate_hz, 1
+                )
+                # Stream POSITION: GLOBAL_POSITION_INT (lat, lon, relative_alt)
+                self._master.mav.request_data_stream_send(
+                    self._master.target_system, self._master.target_component,
+                    mavutil.mavlink.MAV_DATA_STREAM_POSITION, self.stream_rate_hz, 1
+                )
+                # Stream RAW_SENSORS: GPS_RAW_INT (satellite count, fix type)
+                self._master.mav.request_data_stream_send(
+                    self._master.target_system, self._master.target_component,
+                    mavutil.mavlink.MAV_DATA_STREAM_RAW_SENSORS, 5, 1
+                )
+                return True
+            else:
+                try:
+                    self._master.close()
+                except Exception:
+                    pass
+                self._master = None
+                return False
+        except Exception as e:
+            self._master = None
+            return False
+
+    def _connect(self) -> bool:
+        candidate_ports = []
+        if self.connection_string.lower() == "auto":
+            # Auto-detect ports on system
+            detected = find_available_serial_ports()
+            # Prioritize USB direct to Cube Orange (/dev/ttyACM0), then USB-to-UART (/dev/ttyUSB0), then UART (/dev/serial0)
+            priority_order = ["/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyUSB0", "/dev/serial0", "/dev/ttyAMA0"]
+            for p in priority_order:
+                if p in detected:
+                    candidate_ports.append(p)
+            for d in detected:
+                if d not in candidate_ports:
+                    candidate_ports.append(d)
+            if not candidate_ports:
+                candidate_ports = priority_order
+        else:
+            candidate_ports = [self.connection_string]
+
+        for p in candidate_ports:
+            if self._attempt_connection_to_port(p):
+                return True
+
+        detected = find_available_serial_ports()
+        print(f"[MAVLink] Notice: Could not connect on specified port '{self.connection_string}' at {self.baudrate} baud.")
+        if detected:
+            print(f"[MAVLink] Detected serial ports on your system: {detected}")
+            print(f"          Tip: If connected via USB to Cube Orange, port is usually '/dev/ttyACM0'.")
+            print(f"          Tip: If connected via UART pins, port is usually '/dev/serial0'.")
+        else:
+            print(f"[MAVLink] No physical serial ports currently enumerated.")
+        return False
+
+    def _run_receiver(self):
+        connected = self._connect()
+        if not connected and not self.mock_if_missing:
+            print("[MAVLink] Exiting receiver: No connection and fallback disabled.")
+            return
+
+        if not connected:
+            print("[MAVLink] Running in FALLBACK TELEMETRY mode for bench-testing without physical flight controller.")
+            with self._lock:
+                self._latest_telemetry = Telemetry(
+                    timestamp=time.time(),
+                    latitude=self.origin_lat,
+                    longitude=self.origin_lon,
+                    altitude_agl=self.default_altitude_m,
+                    yaw_deg=0.0,
+                    pitch_deg=-1.5,
+                    roll_deg=0.0,
+                    ground_speed=self.default_speed_mps,
+                )
+
+        while self._running:
+            if not self.is_connected or self._master is None:
+                time.sleep(0.05)
+                continue
+
+            try:
+                # Read incoming MAVLink messages (non-blocking)
+                msg = self._master.recv_match(blocking=False)
+                if msg is None:
+                    time.sleep(0.005)
+                    continue
+
+                msg_type = msg.get_type()
+                now = time.time()
+                self._last_msg_time = now
+
+                updated = False
+
+                if msg_type == 'ATTITUDE':
+                    # Roll, pitch, yaw are in radians from flight controller IMU
+                    with self._lock:
+                        self._roll_deg = math.degrees(msg.roll)
+                        self._pitch_deg = math.degrees(msg.pitch)
+                        self._yaw_deg = math.degrees(msg.yaw) % 360.0
+                        updated = True
+
+                elif msg_type == 'GLOBAL_POSITION_INT':
+                    # lat, lon are in 1e7 degrees, relative_alt in millimeters
+                    with self._lock:
+                        self._lat = msg.lat / 1e7
+                        self._lon = msg.lon / 1e7
+                        # relative_alt is height Above Ground Level (AGL) in meters
+                        self._alt_agl = max(1.0, msg.relative_alt / 1000.0)
+                        # vx, vy in cm/s -> convert to m/s
+                        vx = msg.vx / 100.0
+                        vy = msg.vy / 100.0
+                        self._ground_speed = math.sqrt(vx * vx + vy * vy)
+                        # heading in centi-degrees
+                        if msg.hdg != 65535:
+                            self._yaw_deg = (msg.hdg / 100.0) % 360.0
+                        updated = True
+
+                elif msg_type == 'GPS_RAW_INT':
+                    with self._lock:
+                        self._gps_fix_type = msg.fix_type
+                        self._satellites = msg.satellites_visible
+                        if self._lat == self.origin_lat and msg.lat != 0:
+                            self._lat = msg.lat / 1e7
+                            self._lon = msg.lon / 1e7
+
+                if updated:
+                    with self._lock:
+                        self._latest_telemetry = Telemetry(
+                            timestamp=now,
+                            latitude=self._lat,
+                            longitude=self._lon,
+                            altitude_agl=self._alt_agl,
+                            yaw_deg=self._yaw_deg,
+                            pitch_deg=self._pitch_deg,
+                            roll_deg=self._roll_deg,
+                            ground_speed=self._ground_speed,
+                        )
+
+            except Exception as e:
+                time.sleep(0.02)
+
+    def get_latest_telemetry(self) -> Optional[Telemetry]:
+        """Thread-safe retrieval of latest Pixhawk telemetry."""
+        with self._lock:
+            return self._latest_telemetry
+
+    def get_telemetry_for_frame(self, frame_idx: int, timestamp: float) -> Optional[Telemetry]:
+        telem = self.get_latest_telemetry()
+        if telem:
+            return telem
+        return Telemetry(
+            timestamp=timestamp,
+            latitude=self._lat,
+            longitude=self._lon,
+            altitude_agl=self._alt_agl,
+            yaw_deg=self._yaw_deg,
+            pitch_deg=self._pitch_deg,
+            roll_deg=self._roll_deg,
+            ground_speed=self._ground_speed,
+        )
+
+    def get_all_telemetry(self) -> List[Telemetry]:
+        with self._lock:
+            return list(self._telemetry_history)
