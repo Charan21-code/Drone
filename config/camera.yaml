@@ -1,0 +1,39 @@
+# Camera and Sensor Configuration for Scout Drone
+
+camera:
+  # Field of View in degrees
+  # Note: Can be specified as hfov, vfov, or dfov.
+  # If hfov is given, vfov is derived from aspect ratio (or vice versa).
+  hfov_deg: 120.0
+  vfov_deg: null        # auto-calculated from hfov and aspect ratio if null
+  dfov_deg: null
+  
+  # Image resolution (pixels)
+  width: 1920
+  height: 1080
+
+  # Mount orientation relative to Drone Body (FRD: Forward-Right-Down)
+  # mount_pitch_deg: tilt angle. 
+  #   0 deg = horizontal / forward-looking
+  # -30 deg = 30 degrees below horizontal (looking down-forward)
+  # -90 deg = pure nadir (looking straight down)
+  mount_pitch_deg: -30.0
+  mount_roll_deg: 0.0
+  mount_yaw_deg: 0.0
+
+  # Lens distortion coefficients (k1, k2, p1, p2, k3)
+  # Set to zeroes for ideal pinhole model
+  distortion_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+
+drone:
+  # Default flight parameters for scout drone
+  default_altitude_agl_m: 25.0   # Altitude Above Ground Level in meters
+  flight_speed_mps: 6.0          # Survey cruise speed in m/s (~21.6 km/h)
+  max_usable_range_m: 60.0       # Ignore ground intersections beyond this distance
+  min_grazing_angle_deg: 12.0    # Ignore rays striking ground shallower than this angle
+
+geotagging:
+  # Deduplication and clustering parameters
+  dedup_radius_m: 10.0           # Spatial cluster radius to merge survivor tracks
+  min_track_frames: 5            # Minimum consecutive detections before confirmation
+  running_average_alpha: 0.2     # Weight for updating survivor centroid
