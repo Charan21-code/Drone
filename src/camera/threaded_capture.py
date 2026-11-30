@@ -58,13 +58,16 @@ class ThreadedCamera:
         self.total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT)) if self.is_video_file else -1
 
     def start(self):
-        """Starts background frame polling thread."""
+        """Starts background frame polling thread for live cameras."""
         if self._running:
             return
         self._running = True
         self._finished = False
-        self._thread = threading.Thread(target=self._update, daemon=True, name="Camera-Grabber")
-        self._thread.start()
+        # For video files, we read sequentially on demand in read_latest()
+        # to prevent skipping frames during offline benchmark evaluation.
+        if not self.is_video_file:
+            self._thread = threading.Thread(target=self._update, daemon=True, name="Camera-Grabber")
+            self._thread.start()
 
     def _update(self):
         while self._running:
@@ -87,14 +90,23 @@ class ThreadedCamera:
                 self._frame_idx += 1
                 self._last_frame_time = time.time()
 
-            if self.is_video_file:
-                time.sleep(1.0 / max(1.0, self.actual_fps))
-
     def read_latest(self) -> Tuple[bool, Optional[np.ndarray], int, float]:
         """
-        Retrieves the freshest available frame with zero buffer lag.
+        Retrieves frame.
+        - For live cameras: returns the freshest available frame with zero buffer lag.
+        - For video files: reads sequentially so no frames are dropped during evaluation.
         Returns (has_frame, frame, frame_idx, timestamp)
         """
+        if self.is_video_file:
+            if not self.cap or not self.cap.isOpened():
+                return False, None, self._frame_idx, time.time()
+            ret, frame = self.cap.read()
+            if not ret:
+                self._finished = True
+                return False, None, self._frame_idx, time.time()
+            self._frame_idx += 1
+            return True, frame, self._frame_idx, time.time()
+
         with self._lock:
             if self._finished and self._last_served_idx >= self._frame_idx:
                 return False, None, self._frame_idx, self._last_frame_time
@@ -106,6 +118,8 @@ class ThreadedCamera:
             return True, self._latest_frame.copy(), self._frame_idx, self._last_frame_time
 
     def is_alive(self) -> bool:
+        if self.is_video_file:
+            return not self._finished
         with self._lock:
             if self._finished and self._last_served_idx >= self._frame_idx:
                 return False

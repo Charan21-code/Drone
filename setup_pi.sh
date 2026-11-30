@@ -14,7 +14,7 @@ echo "=================================================================="
 sudo apt update
 
 # 2. Install essential system libraries for OpenCV & Serial
-sudo apt install -y python3-pip python3-dev python3-venv libgl1-mesa-glx libglib2.0-0
+sudo apt install -y python3-pip python3-dev python3-venv libgl1 libglib2.0-0
 
 # 3. Create virtual environment
 VENV_DIR="$HOME/drone_env"

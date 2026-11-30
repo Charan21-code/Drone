@@ -2,31 +2,31 @@
   "survivors": [
     {
       "survivor_id": 1,
-      "latitude": 17.3851599,
-      "longitude": 78.4866725,
-      "confidence": 0.966,
-      "detection_count": 340,
-      "first_seen": 1.41,
-      "last_seen": 47.49
+      "latitude": 17.3851528,
+      "longitude": 78.4866591,
+      "confidence": 0.968,
+      "detection_count": 161,
+      "first_seen": 2.42,
+      "last_seen": 35.26
     },
     {
       "survivor_id": 2,
-      "latitude": 17.3851419,
-      "longitude": 78.4865087,
-      "confidence": 0.894,
-      "detection_count": 181,
-      "first_seen": 14.76,
-      "last_seen": 34.32
+      "latitude": 17.3851274,
+      "longitude": 78.4865167,
+      "confidence": 0.891,
+      "detection_count": 82,
+      "first_seen": 18.45,
+      "last_seen": 35.26
     },
     {
       "survivor_id": 3,
-      "latitude": 17.3851339,
-      "longitude": 78.4868281,
-      "confidence": 0.909,
-      "detection_count": 77,
-      "first_seen": 28.98,
-      "last_seen": 34.07
+      "latitude": 17.3850905,
+      "longitude": 78.4867576,
+      "confidence": 0.885,
+      "detection_count": 1,
+      "first_seen": 35.26,
+      "last_seen": 35.26
     }
   ],
-  "timestamp": 1794982345.8432198
+  "timestamp": 1796017748.9232259
 }

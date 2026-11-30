@@ -86,7 +86,7 @@ class PiScoutPipeline:
         # Detection settings
         det = cfg.get("detection", {})
         self.model_path = det.get("model_path", "models/yolo11n_480.onnx")
-        self.confidence_thresh = float(det.get("confidence_threshold", 0.35))
+        self.confidence_thresh = float(det.get("confidence_threshold", 0.25))
         self.nms_thresh = float(det.get("nms_threshold", 0.45))
         self.num_threads = int(det.get("cpu_threads", 4))
         self.target_fps = float(det.get("target_fps", 10.0))
@@ -275,11 +275,12 @@ class PiScoutPipeline:
                         if cv2.waitKey(1) & 0xFF == ord('q'):
                             break
 
-                # 8. Adaptive CPU Throttling (Preserve Pi Thermals)
-                elapsed = time.time() - t0
-                sleep_needed = min_frame_time - elapsed
-                if sleep_needed > 0:
-                    time.sleep(sleep_needed)
+                # 8. Adaptive CPU Throttling (Preserve Pi Thermals on live camera)
+                if not self.camera.is_video_file:
+                    elapsed = time.time() - t0
+                    sleep_needed = min_frame_time - elapsed
+                    if sleep_needed > 0:
+                        time.sleep(sleep_needed)
 
                 if frame_count % 30 == 0:
                     actual_fps = frame_count / max(0.1, time.time() - t_start)
@@ -424,8 +425,8 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="Target inference processing FPS to protect Pi thermals")
     parser.add_argument("--threads", type=int, default=det.get("cpu_threads", 4),
                         help="CPU threads for ONNX runtime (default: 4)")
-    parser.add_argument("--conf", type=float, default=det.get("confidence_threshold", 0.35),
-                        help="YOLO person confidence threshold")
+    parser.add_argument("--conf", type=float, default=det.get("confidence_threshold", 0.25),
+                        help="YOLO person confidence threshold (default: 0.25)")
 
     # Geotagging & Dedup overrides
     parser.add_argument("--dedup", type=float, default=geo.get("dedup_radius_m", 12.0),
