@@ -166,12 +166,12 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         detected = find_available_serial_ports()
 
         if self.connection_string.lower() == "auto":
-            priority_order = ["/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyUSB0", "/dev/serial0", "/dev/ttyAMA0"]
+            priority_order = ["/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyUSB0", "/dev/serial0", "/dev/ttyAMA0"]
             for p in priority_order:
                 if p in detected:
                     candidate_ports.append(p)
             for d in detected:
-                if d not in candidate_ports:
+                if d not in candidate_ports and "ttyAMA10" not in d:
                     candidate_ports.append(d)
             if not candidate_ports:
                 candidate_ports = priority_order
@@ -183,12 +183,10 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
             elif "/dev/ttyACM1" in self.connection_string and "/dev/ttyACM0" in detected:
                 candidate_ports.append("/dev/ttyACM0")
 
-        # Give each candidate port adequate time to handshake
-        per_port_timeout = self.timeout_s if len(candidate_ports) == 1 else min(self.timeout_s, 6.0)
         old_timeout = self.timeout_s
-        self.timeout_s = per_port_timeout
-
         for p in candidate_ports:
+            # Give USB CDC ports (ttyACM*) the full configured timeout (e.g. 10s), shorter for unused UARTs
+            self.timeout_s = old_timeout if "ttyACM" in p else min(old_timeout, 3.0)
             if self._attempt_connection_to_port(p):
                 self.timeout_s = old_timeout
                 return True

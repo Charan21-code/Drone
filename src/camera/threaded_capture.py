@@ -5,6 +5,8 @@ Supports OpenCV V4L2/USB (/dev/video0), PiCamera2, RTSP, and local video files.
 """
 
 import time
+import shutil
+import subprocess
 import threading
 from typing import Optional, Tuple
 import numpy as np
@@ -15,6 +17,7 @@ class ThreadedCamera:
     """
     Decoupled threaded camera grabber.
     Ensures zero buffer lag so inference always receives the most recent frame.
+    Supports OpenCV V4L2/USB, Raspberry Pi CSI (Picamera2 / rpicam-vid), RTSP, and video files.
     """
 
     def __init__(self, source=0, width: int = 1280, height: int = 720, target_fps: float = 30.0):
@@ -24,6 +27,10 @@ class ThreadedCamera:
         self.target_fps = target_fps
 
         self.cap: Optional[cv2.VideoCapture] = None
+        self._picam2 = None
+        self._rpicam_proc: Optional[subprocess.Popen] = None
+        self._backend: str = "opencv"  # "opencv", "picamera2", or "rpicam"
+
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -33,36 +40,133 @@ class ThreadedCamera:
         self._last_served_idx: int = -1
         self._last_frame_time: float = 0.0
         self._finished: bool = False
-        self.is_video_file = isinstance(source, str) and not source.startswith("rtsp://") and not source.startswith("http://")
+        self.is_video_file = (
+            isinstance(source, str)
+            and not source.isdigit()
+            and not source.startswith("rtsp://")
+            and not source.startswith("http://")
+        )
 
         self._init_source()
+
+    def _init_csi_camera(self) -> bool:
+        """Attempts to initialize Raspberry Pi CSI camera (e.g. IMX219) via Picamera2 or rpicam-vid."""
+        # 1. Try Picamera2 (native Python libcamera binding)
+        try:
+            from picamera2 import Picamera2
+            picam2 = Picamera2()
+            config = picam2.create_preview_configuration(
+                main={"format": "RGB888", "size": (self.target_width, self.target_height)}
+            )
+            picam2.configure(config)
+            picam2.start()
+            initial_frame = picam2.capture_array()
+            if initial_frame is not None and initial_frame.size > 0:
+                self._picam2 = picam2
+                self._backend = "picamera2"
+                self._latest_frame = initial_frame
+                self._frame_idx = 1
+                self.actual_width = initial_frame.shape[1]
+                self.actual_height = initial_frame.shape[0]
+                self.actual_fps = self.target_fps
+                self.total_frames = -1
+                print(f"[Camera] Initialized Raspberry Pi CSI camera via Picamera2 ({self.actual_width}x{self.actual_height})")
+                return True
+            picam2.stop()
+        except Exception:
+            pass
+
+        # 2. Fallback to rpicam-vid / libcamera-vid raw YUV420 pipe (no extra Python packages required)
+        rpicam_bin = shutil.which("rpicam-vid") or shutil.which("libcamera-vid")
+        if rpicam_bin:
+            try:
+                fps_int = max(1, int(round(self.target_fps)))
+                cmd = [
+                    rpicam_bin,
+                    "-t", "0",
+                    "--nopreview",
+                    "--width", str(self.target_width),
+                    "--height", str(self.target_height),
+                    "--framerate", str(fps_int),
+                    "--codec", "yuv420",
+                    "-o", "-",
+                ]
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=self.target_width * self.target_height * 3 // 2,
+                )
+                frame = self._read_yuv420_frame(proc.stdout, self.target_width, self.target_height)
+                if frame is not None:
+                    self._rpicam_proc = proc
+                    self._backend = "rpicam"
+                    self._latest_frame = frame
+                    self._frame_idx = 1
+                    self.actual_width = frame.shape[1]
+                    self.actual_height = frame.shape[0]
+                    self.actual_fps = float(fps_int)
+                    self.total_frames = -1
+                    print(f"[Camera] Initialized Raspberry Pi CSI camera via {rpicam_bin} ({self.actual_width}x{self.actual_height} @ {fps_int} FPS)")
+                    return True
+                proc.terminate()
+            except Exception as e:
+                print(f"[Camera] {rpicam_bin} initialization failed: {e}")
+
+        return False
+
+    @staticmethod
+    def _read_yuv420_frame(stream, width: int, height: int) -> Optional[np.ndarray]:
+        """Reads exactly one YUV420 frame from a subprocess stdout stream and converts to BGR."""
+        frame_bytes = width * height * 3 // 2
+        buf = bytearray()
+        while len(buf) < frame_bytes:
+            chunk = stream.read(frame_bytes - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        yuv = np.frombuffer(buf, dtype=np.uint8).reshape((height * 3 // 2, width))
+        return cv2.cvtColor(yuv, cv2.COLOR_YUV2BGR_I420)
 
     def _init_source(self):
         src = int(self.source) if (isinstance(self.source, str) and self.source.isdigit()) else self.source
         self.cap = cv2.VideoCapture(src)
 
-        if not self.cap.isOpened():
+        if self.cap.isOpened():
+            if not self.is_video_file:
+                try:
+                    self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_width)
+                    self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_height)
+                except Exception:
+                    pass
+
+            # Test-read first frame to ensure driver and hardware capture are active
+            ret, initial_frame = self.cap.read()
+            if ret and initial_frame is not None:
+                self._backend = "opencv"
+                self._latest_frame = initial_frame
+                self._frame_idx = 1
+                self.actual_width = initial_frame.shape[1]
+                self.actual_height = initial_frame.shape[0]
+                raw_fps = self.cap.get(cv2.CAP_PROP_FPS)
+                self.actual_fps = raw_fps if (raw_fps and raw_fps > 0) else self.target_fps
+                self.total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT)) if self.is_video_file else -1
+                return
+
+        # If OpenCV failed to open or read from a live camera (common for Pi CSI IMX219), try CSI backends
+        if not self.is_video_file:
+            if self.cap:
+                self.cap.release()
+                self.cap = None
+            print("[Camera] OpenCV V4L2 returned no frames; trying Raspberry Pi CSI (libcamera/rpicam)...")
+            if self._init_csi_camera():
+                return
+
+        if not self.cap or not self.cap.isOpened():
             raise RuntimeError(f"Unable to open camera source: {self.source}")
 
-        if not self.is_video_file:
-            # Gently set resolution request
-            try:
-                self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_width)
-                self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_height)
-            except Exception:
-                pass
-
-        # Test-read first frame to ensure driver and hardware capture are active
-        ret, initial_frame = self.cap.read()
-        if ret and initial_frame is not None:
-            self._latest_frame = initial_frame
-            self._frame_idx = 1
-            self.actual_width = initial_frame.shape[1]
-            self.actual_height = initial_frame.shape[0]
-        else:
-            self.actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.target_width
-            self.actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.target_height
-
+        self.actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.target_width
+        self.actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.target_height
         raw_fps = self.cap.get(cv2.CAP_PROP_FPS)
         self.actual_fps = raw_fps if (raw_fps and raw_fps > 0) else self.target_fps
         self.total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT)) if self.is_video_file else -1
@@ -82,15 +186,33 @@ class ThreadedCamera:
     def _update(self):
         fail_count = 0
         while self._running:
-            if not self.cap or not self.cap.isOpened():
+            frame = None
+            ret = False
+
+            if self._backend == "picamera2" and self._picam2 is not None:
+                try:
+                    frame = self._picam2.capture_array()
+                    ret = frame is not None and frame.size > 0
+                except Exception:
+                    ret = False
+            elif self._backend == "rpicam" and self._rpicam_proc is not None:
+                if self._rpicam_proc.poll() is None and self._rpicam_proc.stdout is not None:
+                    frame = self._read_yuv420_frame(
+                        self._rpicam_proc.stdout, self.actual_width, self.actual_height
+                    )
+                    ret = frame is not None
+                else:
+                    ret = False
+            elif self.cap and self.cap.isOpened():
+                ret, frame = self.cap.read()
+            else:
                 time.sleep(0.01)
                 continue
 
-            ret, frame = self.cap.read()
             if not ret or frame is None:
                 fail_count += 1
                 if fail_count == 1 or fail_count % 150 == 0:
-                    print(f"[Camera] Warning: cap.read() returned empty frame on source {self.source}")
+                    print(f"[Camera] Warning: capture returned empty frame on source {self.source} ({self._backend})")
                 time.sleep(0.02)
                 continue
 
@@ -141,3 +263,20 @@ class ThreadedCamera:
             self._thread.join(timeout=1.0)
         if self.cap:
             self.cap.release()
+            self.cap = None
+        if self._picam2 is not None:
+            try:
+                self._picam2.stop()
+            except Exception:
+                pass
+            self._picam2 = None
+        if self._rpicam_proc is not None:
+            try:
+                self._rpicam_proc.terminate()
+                self._rpicam_proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    self._rpicam_proc.kill()
+                except Exception:
+                    pass
+            self._rpicam_proc = None
