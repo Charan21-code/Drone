@@ -39,14 +39,26 @@ class ThreadedCamera:
 
     def _init_source(self):
         if isinstance(self.source, str) and self.source.isdigit():
-            self.cap = cv2.VideoCapture(int(self.source))
+            src_idx = int(self.source)
+            self.cap = cv2.VideoCapture(src_idx, cv2.CAP_V4L2) if hasattr(cv2, "CAP_V4L2") else cv2.VideoCapture(src_idx)
+        elif isinstance(self.source, int):
+            self.cap = cv2.VideoCapture(self.source, cv2.CAP_V4L2) if hasattr(cv2, "CAP_V4L2") else cv2.VideoCapture(self.source)
         else:
             self.cap = cv2.VideoCapture(self.source)
 
         if not self.cap.isOpened():
-            raise RuntimeError(f"Unable to open camera source: {self.source}")
+            # Fallback without backend flag
+            if isinstance(self.source, int) or (isinstance(self.source, str) and self.source.isdigit()):
+                self.cap = cv2.VideoCapture(int(self.source))
+            if not self.cap.isOpened():
+                raise RuntimeError(f"Unable to open camera source: {self.source}")
 
         if not self.is_video_file:
+            # Set MJPG compression so 1080p/720p USB cameras stream smoothly without saturating USB bus
+            try:
+                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+            except Exception:
+                pass
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_width)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_height)
             self.cap.set(cv2.CAP_PROP_FPS, self.target_fps)
@@ -54,7 +66,8 @@ class ThreadedCamera:
 
         self.actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         self.actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        self.actual_fps = self.cap.get(cv2.CAP_PROP_FPS) or self.target_fps
+        raw_fps = self.cap.get(cv2.CAP_PROP_FPS)
+        self.actual_fps = raw_fps if (raw_fps and raw_fps > 0) else self.target_fps
         self.total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT)) if self.is_video_file else -1
 
     def start(self):

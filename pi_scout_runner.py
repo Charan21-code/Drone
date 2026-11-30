@@ -129,10 +129,17 @@ class PiScoutPipeline:
             source=self.camera_source,
             width=self.camera_width,
             height=self.camera_height,
-            target_fps=30.0,
+            target_fps=self.target_fps,
         )
         self.camera.start()
-        time.sleep(0.4)
+        
+        # Camera sensor warm-up (wait up to 2.5s for first valid frame)
+        t_cam_wait = time.time()
+        while time.time() - t_cam_wait < 2.5:
+            has_frame, frame, _, _ = self.camera.read_latest()
+            if has_frame and frame is not None:
+                break
+            time.sleep(0.1)
 
         width = self.camera.actual_width
         height = self.camera.actual_height
@@ -196,6 +203,7 @@ class PiScoutPipeline:
         frame_count = 0
         t_start = time.time()
         last_survivor_count = 0
+        last_cam_warn = time.time()
         min_frame_time = 1.0 / max(1.0, self.target_fps)
 
         try:
@@ -208,7 +216,10 @@ class PiScoutPipeline:
                     if self.camera.is_video_file and not self.camera.is_alive():
                         print("[i] End of video stream reached.")
                         break
-                    time.sleep(0.01)
+                    if time.time() - last_cam_warn > 4.0:
+                        print(f"[*] Waiting for camera frames from source {self.camera_source} (is camera plugged in?)...")
+                        last_cam_warn = time.time()
+                    time.sleep(0.02)
                     continue
 
                 frame_count += 1
@@ -282,7 +293,7 @@ class PiScoutPipeline:
                     if sleep_needed > 0:
                         time.sleep(sleep_needed)
 
-                if frame_count % 30 == 0:
+                if frame_count == 1 or frame_count % 30 == 0:
                     actual_fps = frame_count / max(0.1, time.time() - t_start)
                     print(
                         f"  [Status] Frames: {frame_count:04d} | "
