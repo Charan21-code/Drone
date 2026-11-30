@@ -12,7 +12,8 @@ connection:
   #   - USB-to-UART Adapter: "/dev/ttyUSB0"
   #   - SITL / Simulation: "udp:127.0.0.1:14550"
   #   - Auto-detect connected port: "auto"
-  port: "/dev/ttyACM0"
+  # Auto-detect automatically scans /dev/ttyACM0, /dev/ttyACM1, /dev/serial0, etc.
+  port: "auto"
   
   # Baud rate: Common values are 115200 (typical for USB/UART) or 921600 (high-speed companion UART)
   baudrate: 115200

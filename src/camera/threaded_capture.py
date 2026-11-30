@@ -38,34 +38,31 @@ class ThreadedCamera:
         self._init_source()
 
     def _init_source(self):
-        if isinstance(self.source, str) and self.source.isdigit():
-            src_idx = int(self.source)
-            self.cap = cv2.VideoCapture(src_idx, cv2.CAP_V4L2) if hasattr(cv2, "CAP_V4L2") else cv2.VideoCapture(src_idx)
-        elif isinstance(self.source, int):
-            self.cap = cv2.VideoCapture(self.source, cv2.CAP_V4L2) if hasattr(cv2, "CAP_V4L2") else cv2.VideoCapture(self.source)
-        else:
-            self.cap = cv2.VideoCapture(self.source)
+        src = int(self.source) if (isinstance(self.source, str) and self.source.isdigit()) else self.source
+        self.cap = cv2.VideoCapture(src)
 
         if not self.cap.isOpened():
-            # Fallback without backend flag
-            if isinstance(self.source, int) or (isinstance(self.source, str) and self.source.isdigit()):
-                self.cap = cv2.VideoCapture(int(self.source))
-            if not self.cap.isOpened():
-                raise RuntimeError(f"Unable to open camera source: {self.source}")
+            raise RuntimeError(f"Unable to open camera source: {self.source}")
 
         if not self.is_video_file:
-            # Set MJPG compression so 1080p/720p USB cameras stream smoothly without saturating USB bus
+            # Gently set resolution request
             try:
-                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+                self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_width)
+                self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_height)
             except Exception:
                 pass
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_width)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_height)
-            self.cap.set(cv2.CAP_PROP_FPS, self.target_fps)
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
-        self.actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        self.actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        # Test-read first frame to ensure driver and hardware capture are active
+        ret, initial_frame = self.cap.read()
+        if ret and initial_frame is not None:
+            self._latest_frame = initial_frame
+            self._frame_idx = 1
+            self.actual_width = initial_frame.shape[1]
+            self.actual_height = initial_frame.shape[0]
+        else:
+            self.actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.target_width
+            self.actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.target_height
+
         raw_fps = self.cap.get(cv2.CAP_PROP_FPS)
         self.actual_fps = raw_fps if (raw_fps and raw_fps > 0) else self.target_fps
         self.total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT)) if self.is_video_file else -1
@@ -83,21 +80,21 @@ class ThreadedCamera:
             self._thread.start()
 
     def _update(self):
+        fail_count = 0
         while self._running:
-            if not self.cap.isOpened():
+            if not self.cap or not self.cap.isOpened():
                 time.sleep(0.01)
                 continue
 
             ret, frame = self.cap.read()
-            if not ret:
-                if self.is_video_file:
-                    with self._lock:
-                        self._finished = True
-                    break
-                else:
-                    time.sleep(0.01)
-                    continue
+            if not ret or frame is None:
+                fail_count += 1
+                if fail_count == 1 or fail_count % 150 == 0:
+                    print(f"[Camera] Warning: cap.read() returned empty frame on source {self.source}")
+                time.sleep(0.02)
+                continue
 
+            fail_count = 0
             with self._lock:
                 self._latest_frame = frame
                 self._frame_idx += 1
