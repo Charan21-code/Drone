@@ -17,8 +17,8 @@ connection:
   # Baud rate: Common values are 115200 (typical for USB/UART) or 921600 (high-speed companion UART)
   baudrate: 115200
   
-  # Heartbeat timeout in seconds
-  timeout_s: 3.0
+  # Heartbeat timeout in seconds (Cube Orange USB handshake takes ~4-8s)
+  timeout_s: 10.0
   
   # Fallback to simulated telemetry if no flight controller is physically connected (bench testing)
   fallback_if_unconnected: true

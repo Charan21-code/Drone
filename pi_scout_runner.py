@@ -65,7 +65,7 @@ class PiScoutPipeline:
         conn = cfg.get("connection", {})
         self.mavlink_port = conn.get("port", "/dev/ttyACM0")
         self.mavlink_baud = int(conn.get("baudrate", 115200))
-        self.timeout_s = float(conn.get("timeout_s", 3.0))
+        self.timeout_s = float(conn.get("timeout_s", 10.0))
         self.mock_telem = bool(conn.get("fallback_if_unconnected", True))
 
         # Flight settings

@@ -44,7 +44,7 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         origin_lat: float = 17.385044,
         origin_lon: float = 78.486671,
         mock_if_missing: bool = True,
-        timeout_s: float = 3.0,
+        timeout_s: float = 10.0,
     ):
         self.connection_string = connection_string
         self.baudrate = baudrate
@@ -60,6 +60,8 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._master = None
+        self.target_sys = 1
+        self.target_comp = 1
         self.is_connected = False
         self.actual_port = None
 
@@ -105,29 +107,47 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
             print(f"[MAVLink] Connecting to Flight Controller on: {port_str} (baud: {self.baudrate})...")
             self._master = mavutil.mavlink_connection(port_str, baud=self.baudrate)
             
-            # Wait for heartbeat with specified timeout
+            # Wait for heartbeat with specified timeout (default 10s for USB handshake)
+            print(f"[MAVLink] Waiting up to {self.timeout_s:.0f}s for Cube Orange heartbeat...")
             hb = self._master.wait_heartbeat(timeout=self.timeout_s)
             if hb:
                 self.is_connected = True
                 self.actual_port = port_str
-                print(f"\033[92m[MAVLink] Heartbeat acquired on {port_str}! (System ID: {self._master.target_system}, Component: {self._master.target_component})\033[0m")
+                # Read true source IDs from received heartbeat
+                self.target_sys = hb.get_srcSystem()
+                self.target_comp = hb.get_srcComponent()
+                self._master.target_system = self.target_sys
+                self._master.target_component = self.target_comp
+
+                print(f"\033[92m[MAVLink] Heartbeat acquired on {port_str}! (System ID: {self.target_sys}, Component: {self.target_comp})\033[0m")
                 
-                # Request telemetry streams
-                # Stream EXTRA1: ATTITUDE (roll, pitch, yaw)
-                self._master.mav.request_data_stream_send(
-                    self._master.target_system, self._master.target_component,
-                    mavutil.mavlink.MAV_DATA_STREAM_EXTRA1, self.stream_rate_hz, 1
-                )
-                # Stream POSITION: GLOBAL_POSITION_INT (lat, lon, relative_alt)
-                self._master.mav.request_data_stream_send(
-                    self._master.target_system, self._master.target_component,
-                    mavutil.mavlink.MAV_DATA_STREAM_POSITION, self.stream_rate_hz, 1
-                )
-                # Stream RAW_SENSORS: GPS_RAW_INT (satellite count, fix type)
-                self._master.mav.request_data_stream_send(
-                    self._master.target_system, self._master.target_component,
-                    mavutil.mavlink.MAV_DATA_STREAM_RAW_SENSORS, 5, 1
-                )
+                # Request telemetry streams via modern MAV_CMD_SET_MESSAGE_INTERVAL (supported by ArduPilot 4.x / PX4)
+                streams = {
+                    mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE: float(self.stream_rate_hz),
+                    mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT: float(self.stream_rate_hz),
+                    mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT: 2.0,
+                }
+                for msg_id, freq in streams.items():
+                    interval_us = int(1_000_000 / freq)
+                    self._master.mav.command_long_send(
+                        self.target_sys,
+                        self.target_comp,
+                        mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
+                        0,
+                        msg_id,
+                        interval_us,
+                        0, 0, 0, 0, 0
+                    )
+
+                # Fallback request for older firmware streams
+                try:
+                    self._master.mav.request_data_stream_send(
+                        self.target_sys, self.target_comp,
+                        mavutil.mavlink.MAV_DATA_STREAM_ALL, self.stream_rate_hz, 1
+                    )
+                except Exception:
+                    pass
+
                 return True
             else:
                 try:
@@ -137,6 +157,7 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                 self._master = None
                 return False
         except Exception as e:
+            print(f"[MAVLink] Connection error on {port_str}: {e}")
             self._master = None
             return False
 
@@ -198,8 +219,11 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                 continue
 
             try:
-                # Read incoming MAVLink messages (non-blocking)
-                msg = self._master.recv_match(blocking=False)
+                # Read incoming MAVLink messages (filter directly for desired telemetry)
+                msg = self._master.recv_match(
+                    type=['ATTITUDE', 'GLOBAL_POSITION_INT', 'GPS_RAW_INT'],
+                    blocking=False
+                )
                 if msg is None:
                     time.sleep(0.005)
                     continue
