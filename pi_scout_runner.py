@@ -81,7 +81,11 @@ class PiScoutPipeline:
         self.camera_width = int(cam.get("width", 1280))
         self.camera_height = int(cam.get("height", 720))
         self.camera_tilt_deg = float(cam.get("mount_pitch_deg", -30.0))
-        self.hfov_deg = float(cam.get("hfov_deg", 120.0))
+        self.camera_roll_deg = float(cam.get("mount_roll_deg", 0.0))
+        self.camera_yaw_deg = float(cam.get("mount_yaw_deg", 0.0))
+        self.hfov_deg = float(cam.get("hfov_deg", 62.2))
+        self.shutter_us = int(cam.get("shutter_us", 2000))
+        self.exposure_mode = str(cam.get("exposure_mode", "sport"))
 
         # Detection settings
         det = cfg.get("detection", {})
@@ -96,17 +100,22 @@ class PiScoutPipeline:
         self.dedup_radius_m = float(geo.get("dedup_radius_m", 12.0))
         self.min_detections = int(geo.get("min_detections_to_confirm", 3))
         self.max_usable_range = float(geo.get("max_usable_range_m", 75.0))
+        self.min_grazing_angle_deg = float(geo.get("min_grazing_angle_deg", 20.0))
+        self.max_bank_deg = float(geo.get("max_bank_deg", 20.0))
+        self.max_pitch_deg = float(geo.get("max_pitch_deg", 25.0))
 
-        # Output settings
+        # Output settings: create a unique timestamped subfolder per run so outputs never overwrite
         out = cfg.get("output", {})
-        self.output_dir = out.get("directory", "output")
+        self.base_output_dir = out.get("directory", "output")
+        run_timestamp = time.strftime("%Y-%m-%d_%H-%M-%S")
+        self.output_dir = os.path.join(self.base_output_dir, run_timestamp)
         self.headless = bool(out.get("headless", True))
-        self.save_video = bool(out.get("record_video", False))
+        self.save_video = bool(out.get("record_video", True))
         self.video_filename = out.get("video_filename", "scout_mission.mp4")
 
         os.makedirs(self.output_dir, exist_ok=True)
-        self.live_json_path = os.path.join(self.output_dir, out.get("live_json_filename", "survivors_live.json"))
-        self.live_csv_path = os.path.join(self.output_dir, out.get("live_csv_filename", "survivors_live.csv"))
+        self.live_json_path = os.path.join(self.output_dir, out.get("live_json_filename", "survivors.json"))
+        self.live_csv_path = os.path.join(self.output_dir, out.get("live_csv_filename", "survivors.csv"))
         self.video_out_path = os.path.join(self.output_dir, self.video_filename)
 
         self.running = False
@@ -130,6 +139,8 @@ class PiScoutPipeline:
             width=self.camera_width,
             height=self.camera_height,
             target_fps=self.target_fps,
+            shutter_us=self.shutter_us,
+            exposure_mode=self.exposure_mode,
         )
         self.camera.start()
         
@@ -175,7 +186,10 @@ class PiScoutPipeline:
         self.engine = RayCastEngine(
             camera=cam_model,
             mount_pitch_deg=self.camera_tilt_deg,
+            mount_roll_deg=self.camera_roll_deg,
+            mount_yaw_deg=self.camera_yaw_deg,
             max_usable_range_m=self.max_usable_range,
+            min_grazing_angle_deg=self.min_grazing_angle_deg,
         )
 
         # 5. Tracker & Deduplication Table
@@ -225,8 +239,8 @@ class PiScoutPipeline:
                 frame_count += 1
                 timestamp = f_time - t_start
 
-                # 2. Fetch Latest Pixhawk Telemetry (dynamically measured from flight controller)
-                telem = self.mavlink.get_latest_telemetry()
+                # 2. Fetch Pixhawk Telemetry synced to frame capture timestamp
+                telem = self.mavlink.get_telemetry_at(f_time)
                 if telem is None:
                     telem = Telemetry(
                         timestamp=timestamp,
@@ -245,21 +259,26 @@ class PiScoutPipeline:
                 # 4. Multi-Object Tracking across consecutive frames
                 active_tracks = self.tracker.update(detections, frame_count)
 
-                # 5. Ray-Casting & Spatial Deduplication
+                # 5. Ray-Casting & Spatial Deduplication (skip during steep banked turns)
                 confirmed_in_frame = []
-                for track in active_tracks:
-                    # Feet position is bottom center of the bounding box
-                    geotag = self.engine.pixel_to_geotag(
-                        track.smooth_u,
-                        track.smooth_v,
-                        telem,
-                        custom_mount_pitch_deg=self.camera_tilt_deg,
-                    )
-                    if geotag:
-                        survivor = self.survivor_table.process_geotag(
-                            geotag, timestamp, track.track_id, track.total_frames
+                attitude_stable = (
+                    abs(telem.roll_deg) <= self.max_bank_deg
+                    and abs(telem.pitch_deg) <= self.max_pitch_deg
+                )
+                if attitude_stable:
+                    for track in active_tracks:
+                        # Feet position is bottom center of the bounding box
+                        geotag = self.engine.pixel_to_geotag(
+                            track.smooth_u,
+                            track.smooth_v,
+                            telem,
+                            custom_mount_pitch_deg=self.camera_tilt_deg,
                         )
-                        confirmed_in_frame.append((track, geotag, survivor))
+                        if geotag:
+                            survivor = self.survivor_table.process_geotag(
+                                geotag, timestamp, track.track_id, track.total_frames
+                            )
+                            confirmed_in_frame.append((track, geotag, survivor))
 
                 # 6. Check for newly confirmed survivors and broadcast
                 confirmed_survivors = self.survivor_table.get_confirmed_survivors()
@@ -392,9 +411,11 @@ class PiScoutPipeline:
                 f"Lat={s.latitude:.7f}, Lon={s.longitude:.7f} | "
                 f"Confidence={s.confidence:.2f} | Frames={s.detection_count}"
             )
-        print(f"[+] Target files written to:")
-        print(f"    - JSON: {self.live_json_path}")
-        print(f"    - CSV:  {self.live_csv_path}")
+        print(f"[+] Target files written to folder: {self.output_dir}")
+        print(f"    - JSON:  {self.live_json_path}")
+        print(f"    - CSV:   {self.live_csv_path}")
+        if self.save_video:
+            print(f"    - Video: {self.video_out_path}")
         print("=" * 78 + "\n")
 
 
@@ -420,8 +441,10 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="Camera index (0, 1), /dev/video0, or video file path (.mp4)")
     parser.add_argument("--tilt", type=float, default=cam.get("mount_pitch_deg", -30.0),
                         help="Camera mount tilt angle below horizon in degrees (e.g. -30.0)")
-    parser.add_argument("--hfov", type=float, default=cam.get("hfov_deg", 120.0),
-                        help="Camera horizontal FOV in degrees (default: 120.0)")
+    parser.add_argument("--hfov", type=float, default=cam.get("hfov_deg", 62.2),
+                        help="Camera horizontal FOV in degrees (IMX219 standard: 62.2, wide: 120.0)")
+    parser.add_argument("--shutter", type=int, default=cam.get("shutter_us", 2000),
+                        help="CSI camera shutter speed in microseconds (e.g. 2000 = 1/500s, 0 = auto)")
 
     # Flight overrides
     parser.add_argument("--alt", type=float, default=flt.get("default_altitude_agl_m", 20.0),
@@ -450,8 +473,10 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="Run without GUI display window")
     parser.add_argument("--gui", dest="headless", action="store_false",
                         help="Show live OpenCV visual display window")
-    parser.add_argument("--record", action="store_true", default=out.get("record_video", False),
+    parser.add_argument("--record", action="store_true", default=out.get("record_video", True),
                         help="Record annotated mission video")
+    parser.add_argument("--no-record", dest="record", action="store_false",
+                        help="Disable mission video recording")
     parser.add_argument("--out-video", default=out.get("video_filename", "scout_mission.mp4"),
                         help="Output video filename")
 
@@ -479,6 +504,7 @@ def main():
     cfg.setdefault("camera", {})["source"] = src
     cfg.setdefault("camera", {})["mount_pitch_deg"] = args.tilt
     cfg.setdefault("camera", {})["hfov_deg"] = args.hfov
+    cfg.setdefault("camera", {})["shutter_us"] = args.shutter
 
     cfg.setdefault("flight", {})["default_altitude_agl_m"] = args.alt
     cfg.setdefault("flight", {})["default_speed_mps"] = args.speed

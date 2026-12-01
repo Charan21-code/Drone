@@ -10,6 +10,8 @@ Processes real drone/aerial video footage with DJI SRT telemetry or simulated fl
 
 import os
 import sys
+import json
+import csv
 import argparse
 import time
 from typing import Optional, List
@@ -32,8 +34,9 @@ from src.geotagging.dedup_table import GlobalSurvivorTable
 def run_pipeline(
     video_path: str,
     telemetry_path: Optional[str] = None,
-    output_video_path: Optional[str] = "output/annotated_video.mp4",
+    output_video_path: Optional[str] = None,
     camera_tilt_deg: float = -45.0,
+    hfov_deg: float = 62.2,
     default_altitude_m: float = 25.0,
     dedup_radius_m: float = 14.0,
     conf_thresh: float = 0.30,
@@ -43,7 +46,13 @@ def run_pipeline(
         print(f"[-] Video file not found: {video_path}")
         return
 
-    os.makedirs(os.path.dirname(output_video_path) or ".", exist_ok=True)
+    if output_video_path is None:
+        run_dir = os.path.join("output", time.strftime("%Y-%m-%d_%H-%M-%S"))
+        output_video_path = os.path.join(run_dir, "annotated_video.mp4")
+    else:
+        run_dir = os.path.dirname(output_video_path) or "."
+
+    os.makedirs(run_dir, exist_ok=True)
 
     # 1. Open Video
     cap = cv2.VideoCapture(video_path)
@@ -74,8 +83,13 @@ def run_pipeline(
         )
 
     # 3. Setup Models
-    camera = CameraModel(width=width, height=height, hfov_deg=120.0)
-    engine = RayCastEngine(camera=camera, mount_pitch_deg=camera_tilt_deg, max_usable_range_m=70.0)
+    camera = CameraModel(width=width, height=height, hfov_deg=hfov_deg)
+    engine = RayCastEngine(
+        camera=camera,
+        mount_pitch_deg=camera_tilt_deg,
+        max_usable_range_m=70.0,
+        min_grazing_angle_deg=20.0,
+    )
     detector = Yolo11Detector(model_name="yolo11n.pt", confidence_threshold=conf_thresh)
     tracker = MultiObjectTracker(iou_threshold=0.25, min_hits_to_confirm=4)
     survivor_table = GlobalSurvivorTable(dedup_radius_m=dedup_radius_m, min_detections_to_confirm=4)
@@ -182,12 +196,47 @@ def run_pipeline(
     for c in confirmed:
         print(f"  Survivor #{c.survivor_id}: Lat={c.latitude:.6f}, Lon={c.longitude:.6f} | Confidence={c.confidence:.2f} | Detections={c.detection_count} frames")
 
-    # Export GeoJSON
-    geojson_path = "output/survivors_from_video.geojson"
+    # Export GeoJSON, JSON, and CSV into the timestamped run directory
+    geojson_path = os.path.join(run_dir, "survivors.geojson")
     with open(geojson_path, "w") as f:
         f.write(survivor_table.export_geojson())
-    print(f"\n[+] Exported GeoJSON target list to: {geojson_path}")
-    print(f"[+] Annotated output video saved to: {output_video_path}")
+
+    json_path = os.path.join(run_dir, "survivors.json")
+    json_data = [
+        {
+            "survivor_id": c.survivor_id,
+            "latitude": round(c.latitude, 7),
+            "longitude": round(c.longitude, 7),
+            "confidence": round(c.confidence, 3),
+            "detection_count": c.detection_count,
+            "first_seen": round(c.first_detected_ts, 2),
+            "last_seen": round(c.last_detected_ts, 2),
+        }
+        for c in confirmed
+    ]
+    with open(json_path, "w") as f:
+        json.dump({"survivors": json_data, "timestamp": time.time()}, f, indent=2)
+
+    csv_path = os.path.join(run_dir, "survivors.csv")
+    with open(csv_path, "w", newline="") as f:
+        csv_writer = csv.writer(f)
+        csv_writer.writerow(["id", "latitude", "longitude", "confidence", "detections", "first_seen", "last_seen"])
+        for c in confirmed:
+            csv_writer.writerow([
+                c.survivor_id,
+                f"{c.latitude:.7f}",
+                f"{c.longitude:.7f}",
+                f"{c.confidence:.2f}",
+                c.detection_count,
+                f"{c.first_detected_ts:.2f}",
+                f"{c.last_detected_ts:.2f}",
+            ])
+
+    print(f"\n[+] Outputs saved in: {run_dir}")
+    print(f"    - Video:   {output_video_path}")
+    print(f"    - JSON:    {json_path}")
+    print(f"    - CSV:     {csv_path}")
+    print(f"    - GeoJSON: {geojson_path}")
     print("=" * 80 + "\n")
 
 
@@ -195,8 +244,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run Geotagging Pipeline on Real Video")
     parser.add_argument("--video", type=str, default="data/people_sample.mp4", help="Path to video file")
     parser.add_argument("--telemetry", type=str, default=None, help="Path to DJI .SRT telemetry file (optional)")
-    parser.add_argument("--out", type=str, default="output/annotated_video.mp4", help="Output annotated video path")
+    parser.add_argument("--out", type=str, default=None, help="Output annotated video path (default: output/<timestamp>/annotated_video.mp4)")
     parser.add_argument("--tilt", type=float, default=-45.0, help="Camera mount tilt angle in degrees")
+    parser.add_argument("--hfov", type=float, default=62.2, help="Camera horizontal FOV in degrees (IMX219: 62.2)")
     parser.add_argument("--alt", type=float, default=25.0, help="Flight altitude AGL in meters")
     parser.add_argument("--dedup", type=float, default=14.0, help="Deduplication radius in meters")
     parser.add_argument("--show", action="store_true", help="Display live OpenCV window during processing")
@@ -207,6 +257,7 @@ if __name__ == "__main__":
         telemetry_path=args.telemetry,
         output_video_path=args.out,
         camera_tilt_deg=args.tilt,
+        hfov_deg=args.hfov,
         default_altitude_m=args.alt,
         dedup_radius_m=args.dedup,
         show_live=args.show,

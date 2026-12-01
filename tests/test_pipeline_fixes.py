@@ -1,0 +1,58 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from src.core.types import Telemetry
+from src.telemetry.mavlink_reader import PixhawkMavlinkReader
+from pi_scout_runner import PiScoutPipeline, load_yaml_config
+
+
+class TestPipelineFixes(unittest.TestCase):
+    def test_timestamped_output_subfolder_created(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = {
+                "output": {
+                    "directory": tmpdir,
+                    "live_json_filename": "survivors.json",
+                    "live_csv_filename": "survivors.csv",
+                    "record_video": True,
+                    "video_filename": "scout_mission.mp4",
+                }
+            }
+            with patch("pi_scout_runner.time.strftime", side_effect=["2026-12-01_16-00-00", "2026-12-01_16-05-00"]):
+                p1 = PiScoutPipeline(cfg)
+                p2 = PiScoutPipeline(cfg)
+
+            self.assertNotEqual(p1.output_dir, p2.output_dir)
+            self.assertTrue(os.path.isdir(p1.output_dir))
+            self.assertTrue(os.path.isdir(p2.output_dir))
+            self.assertEqual(os.path.dirname(p1.live_json_path), p1.output_dir)
+            self.assertEqual(os.path.dirname(p1.live_csv_path), p1.output_dir)
+            self.assertEqual(os.path.dirname(p1.video_out_path), p1.output_dir)
+            self.assertTrue(p1.live_json_path.endswith("survivors.json"))
+            self.assertTrue(p1.live_csv_path.endswith("survivors.csv"))
+            self.assertTrue(p1.video_out_path.endswith("scout_mission.mp4"))
+
+    def test_mavlink_get_telemetry_at_closest_timestamp(self):
+        reader = PixhawkMavlinkReader(mock_if_missing=True)
+        t1 = Telemetry(timestamp=100.0, latitude=17.0, longitude=78.0, altitude_agl=20.0, yaw_deg=10.0, pitch_deg=0.0, roll_deg=0.0)
+        t2 = Telemetry(timestamp=100.5, latitude=17.0, longitude=78.0, altitude_agl=20.0, yaw_deg=25.0, pitch_deg=0.0, roll_deg=0.0)
+        t3 = Telemetry(timestamp=101.0, latitude=17.0, longitude=78.0, altitude_agl=20.0, yaw_deg=40.0, pitch_deg=0.0, roll_deg=0.0)
+        reader._telemetry_history.extend([t1, t2, t3])
+        reader._latest_telemetry = t3
+
+        matched = reader.get_telemetry_at(100.48)
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched.yaw_deg, 25.0)
+
+    def test_scout_config_imx219_defaults(self):
+        cfg = load_yaml_config("config/scout_config.yaml")
+        self.assertAlmostEqual(cfg["camera"]["hfov_deg"], 62.2)
+        self.assertEqual(cfg["camera"]["shutter_us"], 2000)
+        self.assertTrue(cfg["output"]["record_video"])
+        self.assertEqual(cfg["geotagging"]["min_grazing_angle_deg"], 20.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

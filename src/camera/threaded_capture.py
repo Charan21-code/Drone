@@ -20,11 +20,21 @@ class ThreadedCamera:
     Supports OpenCV V4L2/USB, Raspberry Pi CSI (Picamera2 / rpicam-vid), RTSP, and video files.
     """
 
-    def __init__(self, source=0, width: int = 1280, height: int = 720, target_fps: float = 30.0):
+    def __init__(
+        self,
+        source=0,
+        width: int = 1280,
+        height: int = 720,
+        target_fps: float = 30.0,
+        shutter_us: int = 0,
+        exposure_mode: str = "sport",
+    ):
         self.source = source
         self.target_width = width
         self.target_height = height
         self.target_fps = target_fps
+        self.shutter_us = int(shutter_us)
+        self.exposure_mode = str(exposure_mode or "sport").lower()
 
         self.cap: Optional[cv2.VideoCapture] = None
         self._picam2 = None
@@ -59,6 +69,7 @@ class ThreadedCamera:
                 main={"format": "RGB888", "size": (self.target_width, self.target_height)}
             )
             picam2.configure(config)
+            self._apply_picamera2_controls(picam2)
             picam2.start()
             initial_frame = picam2.capture_array()
             if initial_frame is not None and initial_frame.size > 0:
@@ -66,6 +77,7 @@ class ThreadedCamera:
                 self._backend = "picamera2"
                 self._latest_frame = initial_frame
                 self._frame_idx = 1
+                self._last_frame_time = time.time()
                 self.actual_width = initial_frame.shape[1]
                 self.actual_height = initial_frame.shape[0]
                 self.actual_fps = self.target_fps
@@ -88,9 +100,14 @@ class ThreadedCamera:
                     "--width", str(self.target_width),
                     "--height", str(self.target_height),
                     "--framerate", str(fps_int),
+                    "--denoise", "cdn_off",
                     "--codec", "yuv420",
                     "-o", "-",
                 ]
+                if self.shutter_us > 0:
+                    cmd.extend(["--shutter", str(self.shutter_us)])
+                elif self.exposure_mode in ("sport", "short"):
+                    cmd.extend(["--exposure", "sport"])
                 proc = subprocess.Popen(
                     cmd,
                     stdout=subprocess.PIPE,
@@ -103,6 +120,7 @@ class ThreadedCamera:
                     self._backend = "rpicam"
                     self._latest_frame = frame
                     self._frame_idx = 1
+                    self._last_frame_time = time.time()
                     self.actual_width = frame.shape[1]
                     self.actual_height = frame.shape[0]
                     self.actual_fps = float(fps_int)
@@ -114,6 +132,22 @@ class ThreadedCamera:
                 print(f"[Camera] {rpicam_bin} initialization failed: {e}")
 
         return False
+
+    def _apply_picamera2_controls(self, picam2):
+        """Applies fast-shutter / sport exposure controls on IMX219 to reduce aerial motion blur."""
+        try:
+            if self.shutter_us > 0:
+                picam2.set_controls({"AeEnable": False, "ExposureTime": self.shutter_us})
+                print(f"[Camera] Picamera2 fixed shutter set to {self.shutter_us} us")
+            elif self.exposure_mode in ("sport", "short"):
+                from libcamera import controls
+                picam2.set_controls({
+                    "AeEnable": True,
+                    "AeExposureMode": controls.AeExposureModeEnum.Short,
+                })
+                print("[Camera] Picamera2 AE exposure mode set to Short (fast shutter)")
+        except Exception as e:
+            print(f"[Camera] Warning: could not apply Picamera2 exposure controls: {e}")
 
     @staticmethod
     def _read_yuv420_frame(stream, width: int, height: int) -> Optional[np.ndarray]:
@@ -146,6 +180,7 @@ class ThreadedCamera:
                 self._backend = "opencv"
                 self._latest_frame = initial_frame
                 self._frame_idx = 1
+                self._last_frame_time = time.time()
                 self.actual_width = initial_frame.shape[1]
                 self.actual_height = initial_frame.shape[0]
                 raw_fps = self.cap.get(cv2.CAP_PROP_FPS)

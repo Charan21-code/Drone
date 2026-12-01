@@ -8,6 +8,7 @@ import time
 import math
 import glob
 import threading
+from collections import deque
 from typing import Optional, List
 from ..core.types import Telemetry
 from .base import BaseTelemetryReader
@@ -65,9 +66,9 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         self.is_connected = False
         self.actual_port = None
 
-        # Latest telemetry snapshot
+        # Latest telemetry snapshot & short ring buffer for frame-timestamp matching
         self._latest_telemetry: Optional[Telemetry] = None
-        self._telemetry_history: List[Telemetry] = []
+        self._telemetry_history: deque = deque(maxlen=100)
 
         # Internal state registers (dynamically updated from real sensors)
         self._lat: float = origin_lat
@@ -278,7 +279,7 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
 
                 if updated:
                     with self._lock:
-                        self._latest_telemetry = Telemetry(
+                        sample = Telemetry(
                             timestamp=now,
                             latitude=self._lat,
                             longitude=self._lon,
@@ -288,6 +289,8 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                             roll_deg=self._roll_deg,
                             ground_speed=self._ground_speed,
                         )
+                        self._latest_telemetry = sample
+                        self._telemetry_history.append(sample)
 
             except Exception as e:
                 time.sleep(0.02)
@@ -296,6 +299,16 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         """Thread-safe retrieval of latest Pixhawk telemetry."""
         with self._lock:
             return self._latest_telemetry
+
+    def get_telemetry_at(self, target_timestamp: float) -> Optional[Telemetry]:
+        """Returns the telemetry sample closest in time to target_timestamp."""
+        with self._lock:
+            if not self._telemetry_history:
+                return self._latest_telemetry
+            return min(
+                self._telemetry_history,
+                key=lambda t: abs(t.timestamp - target_timestamp),
+            )
 
     def get_telemetry_for_frame(self, frame_idx: int, timestamp: float) -> Optional[Telemetry]:
         telem = self.get_latest_telemetry()
