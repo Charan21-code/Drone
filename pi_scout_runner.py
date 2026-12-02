@@ -84,8 +84,9 @@ class PiScoutPipeline:
         self.camera_roll_deg = float(cam.get("mount_roll_deg", 0.0))
         self.camera_yaw_deg = float(cam.get("mount_yaw_deg", 0.0))
         self.hfov_deg = float(cam.get("hfov_deg", 62.2))
-        self.shutter_us = int(cam.get("shutter_us", 2000))
+        self.shutter_us = int(cam.get("shutter_us", 0))
         self.exposure_mode = str(cam.get("exposure_mode", "sport"))
+        self.analogue_gain = float(cam.get("analogue_gain", 0.0))
         self.invert_vertical = bool(cam.get("invert_vertical", False))
 
         # Detection settings
@@ -142,6 +143,7 @@ class PiScoutPipeline:
             target_fps=self.target_fps,
             shutter_us=self.shutter_us,
             exposure_mode=self.exposure_mode,
+            analogue_gain=self.analogue_gain,
             invert_vertical=self.invert_vertical,
         )
         self.camera.start()
@@ -445,8 +447,10 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="Camera mount tilt angle below horizon in degrees (e.g. -30.0)")
     parser.add_argument("--hfov", type=float, default=cam.get("hfov_deg", 62.2),
                         help="Camera horizontal FOV in degrees (IMX219 standard: 62.2, wide: 120.0)")
-    parser.add_argument("--shutter", type=int, default=cam.get("shutter_us", 2000),
-                        help="CSI camera shutter speed in microseconds (e.g. 2000 = 1/500s, 0 = auto)")
+    parser.add_argument("--shutter", type=int, default=cam.get("shutter_us", 0),
+                        help="CSI camera shutter speed in microseconds (0 = auto-sport, e.g. 2000 = 1/500s)")
+    parser.add_argument("--gain", type=float, default=cam.get("analogue_gain", 0.0),
+                        help="Analogue gain when using fixed --shutter > 0 (0.0 = default 4.0x)")
     parser.add_argument("--invert-vertical", dest="invert_vertical", action="store_true",
                         default=bool(cam.get("invert_vertical", False)),
                         help="Flip camera frames vertically (use when camera is mounted upside down)")
@@ -512,6 +516,7 @@ def main():
     cfg.setdefault("camera", {})["mount_pitch_deg"] = args.tilt
     cfg.setdefault("camera", {})["hfov_deg"] = args.hfov
     cfg.setdefault("camera", {})["shutter_us"] = args.shutter
+    cfg.setdefault("camera", {})["analogue_gain"] = args.gain
     cfg.setdefault("camera", {})["invert_vertical"] = args.invert_vertical
 
     cfg.setdefault("flight", {})["default_altitude_agl_m"] = args.alt

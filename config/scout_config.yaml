@@ -40,8 +40,8 @@ camera:
   source: 0
   
   # Resolution (pixels)
-  width: 1280
-  height: 720
+  width: 1920
+  height: 1080
   
   # Camera mount angle relative to horizontal drone frame
   #   0.0  = horizontal / forward-looking
@@ -57,13 +57,16 @@ camera:
   hfov_deg: 62.2
 
   # IMX219 exposure / shutter speed settings (reduces motion blur on moving drone)
-  # shutter_us: fixed shutter in microseconds (2000 = 1/500s in daylight, 1000 = 1/1000s bright sun, 0 = auto)
-  shutter_us: 2000
-  # exposure_mode: used when shutter_us == 0 ("sport" / "short" prioritizes fast shutter)
+  # shutter_us: 0 = auto-exposure (recommended: uses exposure_mode "sport" so indoor/outdoor both expose properly)
+  #             >0 = fixed shutter in microseconds (e.g. 2000 = 1/500s); pair with analogue_gain if too dark
+  shutter_us: 0
+  # exposure_mode: used when shutter_us == 0 ("sport" / "short" prioritizes fast shutter with auto-gain)
   exposure_mode: "sport"
+  # analogue_gain: used only when shutter_us > 0 (0.0 = auto-default 4.0x gain for fixed shutter, 1.0-16.0 manual)
+  analogue_gain: 0.0
 
   # Flip video vertically (true = camera is mounted upside down / vertically inverted)
-  invert_vertical: false
+  invert_vertical: true
 
 detection:
   # Path to lightweight ONNX model

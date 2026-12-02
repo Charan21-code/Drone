@@ -28,6 +28,7 @@ class ThreadedCamera:
         target_fps: float = 30.0,
         shutter_us: int = 0,
         exposure_mode: str = "sport",
+        analogue_gain: float = 0.0,
         invert_vertical: bool = False,
     ):
         self.source = source
@@ -36,6 +37,7 @@ class ThreadedCamera:
         self.target_fps = target_fps
         self.shutter_us = int(shutter_us)
         self.exposure_mode = str(exposure_mode or "sport").lower()
+        self.analogue_gain = float(analogue_gain)
         self.invert_vertical = bool(invert_vertical)
 
         self.cap: Optional[cv2.VideoCapture] = None
@@ -109,6 +111,8 @@ class ThreadedCamera:
                 ]
                 if self.shutter_us > 0:
                     cmd.extend(["--shutter", str(self.shutter_us)])
+                    if self.analogue_gain > 0:
+                        cmd.extend(["--gain", str(self.analogue_gain)])
                 elif self.exposure_mode in ("sport", "short"):
                     cmd.extend(["--exposure", "sport"])
                 proc = subprocess.Popen(
@@ -147,8 +151,13 @@ class ThreadedCamera:
         """Applies fast-shutter / sport exposure controls on IMX219 to reduce aerial motion blur."""
         try:
             if self.shutter_us > 0:
-                picam2.set_controls({"AeEnable": False, "ExposureTime": self.shutter_us})
-                print(f"[Camera] Picamera2 fixed shutter set to {self.shutter_us} us")
+                gain = self.analogue_gain if self.analogue_gain > 0 else 4.0
+                picam2.set_controls({
+                    "AeEnable": False,
+                    "ExposureTime": self.shutter_us,
+                    "AnalogueGain": gain,
+                })
+                print(f"[Camera] Picamera2 fixed shutter set to {self.shutter_us} us (gain={gain:.1f}x)")
             elif self.exposure_mode in ("sport", "short"):
                 from libcamera import controls
                 picam2.set_controls({

@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
@@ -52,10 +52,34 @@ class TestPipelineFixes(unittest.TestCase):
     def test_scout_config_imx219_defaults(self):
         cfg = load_yaml_config("config/scout_config.yaml")
         self.assertAlmostEqual(cfg["camera"]["hfov_deg"], 62.2)
-        self.assertEqual(cfg["camera"]["shutter_us"], 2000)
+        self.assertEqual(cfg["camera"]["shutter_us"], 0)
+        self.assertEqual(cfg["camera"]["exposure_mode"], "sport")
+        self.assertEqual(cfg["camera"]["analogue_gain"], 0.0)
         self.assertFalse(cfg["camera"]["invert_vertical"])
         self.assertTrue(cfg["output"]["record_video"])
         self.assertEqual(cfg["geotagging"]["min_grazing_angle_deg"], 20.0)
+
+    def test_fixed_shutter_sets_analogue_gain(self):
+        cam = ThreadedCamera.__new__(ThreadedCamera)
+        cam.shutter_us = 2000
+        cam.exposure_mode = "sport"
+        cam.analogue_gain = 0.0
+        picam2 = MagicMock()
+        cam._apply_picamera2_controls(picam2)
+        picam2.set_controls.assert_called_once_with({
+            "AeEnable": False,
+            "ExposureTime": 2000,
+            "AnalogueGain": 4.0,
+        })
+
+        cam.analogue_gain = 6.5
+        picam2.reset_mock()
+        cam._apply_picamera2_controls(picam2)
+        picam2.set_controls.assert_called_once_with({
+            "AeEnable": False,
+            "ExposureTime": 2000,
+            "AnalogueGain": 6.5,
+        })
 
     def test_invert_vertical_frame_orientation(self):
         cam = ThreadedCamera.__new__(ThreadedCamera)
