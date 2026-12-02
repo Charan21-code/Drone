@@ -17,10 +17,10 @@ class TestPipelineFixes(unittest.TestCase):
             cfg = {
                 "output": {
                     "directory": tmpdir,
-                    "live_json_filename": "survivors.json",
-                    "live_csv_filename": "survivors.csv",
+                    "live_json_filename": "",
+                    "live_csv_filename": "",
                     "record_video": True,
-                    "video_filename": "scout_mission.mp4",
+                    "video_filename": "",
                 }
             }
             with patch("pi_scout_runner.time.strftime", side_effect=["2026-12-01_16-00-00", "2026-12-01_16-05-00"]):
@@ -33,9 +33,9 @@ class TestPipelineFixes(unittest.TestCase):
             self.assertEqual(os.path.dirname(p1.live_json_path), p1.output_dir)
             self.assertEqual(os.path.dirname(p1.live_csv_path), p1.output_dir)
             self.assertEqual(os.path.dirname(p1.video_out_path), p1.output_dir)
-            self.assertTrue(p1.live_json_path.endswith("survivors.json"))
-            self.assertTrue(p1.live_csv_path.endswith("survivors.csv"))
-            self.assertTrue(p1.video_out_path.endswith("scout_mission.mp4"))
+            self.assertTrue(p1.live_json_path.endswith("2026-12-01_16-00-00.json"))
+            self.assertTrue(p1.live_csv_path.endswith("2026-12-01_16-00-00.csv"))
+            self.assertTrue(p1.video_out_path.endswith("2026-12-01_16-00-00.mp4"))
 
     def test_mavlink_get_telemetry_at_closest_timestamp(self):
         reader = PixhawkMavlinkReader(mock_if_missing=True)

@@ -48,10 +48,12 @@ def run_pipeline(
         return
 
     if output_video_path is None:
-        run_dir = os.path.join("output", time.strftime("%Y-%m-%d_%H-%M-%S"))
-        output_video_path = os.path.join(run_dir, "annotated_video.mp4")
+        run_timestamp = time.strftime("%Y-%m-%d_%H-%M-%S")
+        run_dir = os.path.join("output", run_timestamp)
+        output_video_path = os.path.join(run_dir, f"{run_timestamp}.mp4")
     else:
         run_dir = os.path.dirname(output_video_path) or "."
+        run_timestamp = os.path.splitext(os.path.basename(output_video_path))[0]
 
     os.makedirs(run_dir, exist_ok=True)
 
@@ -200,11 +202,11 @@ def run_pipeline(
         print(f"  Survivor #{c.survivor_id}: Lat={c.latitude:.6f}, Lon={c.longitude:.6f} | Confidence={c.confidence:.2f} | Detections={c.detection_count} frames")
 
     # Export GeoJSON, JSON, and CSV into the timestamped run directory
-    geojson_path = os.path.join(run_dir, "survivors.geojson")
+    geojson_path = os.path.join(run_dir, f"{run_timestamp}.geojson")
     with open(geojson_path, "w") as f:
         f.write(survivor_table.export_geojson())
 
-    json_path = os.path.join(run_dir, "survivors.json")
+    json_path = os.path.join(run_dir, f"{run_timestamp}.json")
     json_data = [
         {
             "survivor_id": c.survivor_id,
@@ -220,7 +222,7 @@ def run_pipeline(
     with open(json_path, "w") as f:
         json.dump({"survivors": json_data, "timestamp": time.time()}, f, indent=2)
 
-    csv_path = os.path.join(run_dir, "survivors.csv")
+    csv_path = os.path.join(run_dir, f"{run_timestamp}.csv")
     with open(csv_path, "w", newline="") as f:
         csv_writer = csv.writer(f)
         csv_writer.writerow(["id", "latitude", "longitude", "confidence", "detections", "first_seen", "last_seen"])
@@ -247,7 +249,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run Geotagging Pipeline on Real Video")
     parser.add_argument("--video", type=str, default="data/people_sample.mp4", help="Path to video file")
     parser.add_argument("--telemetry", type=str, default=None, help="Path to DJI .SRT telemetry file (optional)")
-    parser.add_argument("--out", type=str, default=None, help="Output annotated video path (default: output/<timestamp>/annotated_video.mp4)")
+    parser.add_argument("--out", type=str, default=None, help="Output annotated video path (default: output/<timestamp>/<timestamp>.mp4)")
     parser.add_argument("--tilt", type=float, default=-45.0, help="Camera mount tilt angle in degrees")
     parser.add_argument("--hfov", type=float, default=62.2, help="Camera horizontal FOV in degrees (IMX219: 62.2)")
     parser.add_argument("--alt", type=float, default=25.0, help="Flight altitude AGL in meters")

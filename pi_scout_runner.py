@@ -113,11 +113,11 @@ class PiScoutPipeline:
         self.output_dir = os.path.join(self.base_output_dir, run_timestamp)
         self.headless = bool(out.get("headless", True))
         self.save_video = bool(out.get("record_video", True))
-        self.video_filename = out.get("video_filename", "scout_mission.mp4")
+        self.video_filename = out.get("video_filename") or f"{run_timestamp}.mp4"
 
         os.makedirs(self.output_dir, exist_ok=True)
-        self.live_json_path = os.path.join(self.output_dir, out.get("live_json_filename", "survivors.json"))
-        self.live_csv_path = os.path.join(self.output_dir, out.get("live_csv_filename", "survivors.csv"))
+        self.live_json_path = os.path.join(self.output_dir, out.get("live_json_filename") or f"{run_timestamp}.json")
+        self.live_csv_path = os.path.join(self.output_dir, out.get("live_csv_filename") or f"{run_timestamp}.csv")
         self.video_out_path = os.path.join(self.output_dir, self.video_filename)
 
         self.running = False
@@ -488,8 +488,8 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="Record annotated mission video")
     parser.add_argument("--no-record", dest="record", action="store_false",
                         help="Disable mission video recording")
-    parser.add_argument("--out-video", default=out.get("video_filename", "scout_mission.mp4"),
-                        help="Output video filename")
+    parser.add_argument("--out-video", default=out.get("video_filename") or None,
+                        help="Output video filename (default: <timestamp>.mp4)")
 
     return parser
 
@@ -532,7 +532,8 @@ def main():
 
     cfg.setdefault("output", {})["headless"] = args.headless
     cfg.setdefault("output", {})["record_video"] = args.record
-    cfg.setdefault("output", {})["video_filename"] = args.out_video
+    if args.out_video:
+        cfg.setdefault("output", {})["video_filename"] = args.out_video
 
     # 5. Run pipeline
     pipeline = PiScoutPipeline(cfg)

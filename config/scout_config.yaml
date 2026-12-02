@@ -104,13 +104,14 @@ geotagging:
 
 output:
   # Base output folder (each run creates a timestamped subfolder: output/YYYY-MM-DD_HH-MM-SS/)
+  # Leave filenames empty ("") to name all files after the run timestamp (<timestamp>.json/.csv/.mp4)
   directory: "output"
-  live_json_filename: "survivors.json"
-  live_csv_filename: "survivors.csv"
+  live_json_filename: ""
+  live_csv_filename: ""
   
   # Headless mode (true = no OpenCV GUI window, necessary for SSH/flight)
   headless: true
   
   # Record annotated video into the timestamped run subfolder
   record_video: true
-  video_filename: "scout_mission.mp4"
+  video_filename: ""
