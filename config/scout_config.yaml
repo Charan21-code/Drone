@@ -62,6 +62,9 @@ camera:
   # exposure_mode: used when shutter_us == 0 ("sport" / "short" prioritizes fast shutter)
   exposure_mode: "sport"
 
+  # Flip video vertically (true = camera is mounted upside down / vertically inverted)
+  invert_vertical: false
+
 detection:
   # Path to lightweight ONNX model
   # Options: "models/yolo11n_480.onnx" (fastest, lower CPU) or "models/yolo11n_640.onnx" (higher resolution)

@@ -3,6 +3,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
+from src.camera.threaded_capture import ThreadedCamera
 from src.core.types import Telemetry
 from src.telemetry.mavlink_reader import PixhawkMavlinkReader
 from pi_scout_runner import PiScoutPipeline, load_yaml_config
@@ -50,8 +53,28 @@ class TestPipelineFixes(unittest.TestCase):
         cfg = load_yaml_config("config/scout_config.yaml")
         self.assertAlmostEqual(cfg["camera"]["hfov_deg"], 62.2)
         self.assertEqual(cfg["camera"]["shutter_us"], 2000)
+        self.assertFalse(cfg["camera"]["invert_vertical"])
         self.assertTrue(cfg["output"]["record_video"])
         self.assertEqual(cfg["geotagging"]["min_grazing_angle_deg"], 20.0)
+
+    def test_invert_vertical_frame_orientation(self):
+        cam = ThreadedCamera.__new__(ThreadedCamera)
+        frame = np.array([[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]]], dtype=np.uint8)
+
+        cam.invert_vertical = False
+        np.testing.assert_array_equal(cam._orient_frame(frame), frame)
+
+        cam.invert_vertical = True
+        flipped = cam._orient_frame(frame)
+        np.testing.assert_array_equal(flipped[0], frame[1])
+        np.testing.assert_array_equal(flipped[1], frame[0])
+
+    def test_pipeline_reads_invert_vertical_from_config(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p_true = PiScoutPipeline({"camera": {"invert_vertical": True}, "output": {"directory": tmpdir}})
+            p_false = PiScoutPipeline({"camera": {"invert_vertical": False}, "output": {"directory": tmpdir}})
+            self.assertTrue(p_true.invert_vertical)
+            self.assertFalse(p_false.invert_vertical)
 
 
 if __name__ == "__main__":

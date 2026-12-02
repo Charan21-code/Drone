@@ -86,6 +86,7 @@ class PiScoutPipeline:
         self.hfov_deg = float(cam.get("hfov_deg", 62.2))
         self.shutter_us = int(cam.get("shutter_us", 2000))
         self.exposure_mode = str(cam.get("exposure_mode", "sport"))
+        self.invert_vertical = bool(cam.get("invert_vertical", False))
 
         # Detection settings
         det = cfg.get("detection", {})
@@ -141,6 +142,7 @@ class PiScoutPipeline:
             target_fps=self.target_fps,
             shutter_us=self.shutter_us,
             exposure_mode=self.exposure_mode,
+            invert_vertical=self.invert_vertical,
         )
         self.camera.start()
         
@@ -445,6 +447,11 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="Camera horizontal FOV in degrees (IMX219 standard: 62.2, wide: 120.0)")
     parser.add_argument("--shutter", type=int, default=cam.get("shutter_us", 2000),
                         help="CSI camera shutter speed in microseconds (e.g. 2000 = 1/500s, 0 = auto)")
+    parser.add_argument("--invert-vertical", dest="invert_vertical", action="store_true",
+                        default=bool(cam.get("invert_vertical", False)),
+                        help="Flip camera frames vertically (use when camera is mounted upside down)")
+    parser.add_argument("--no-invert-vertical", dest="invert_vertical", action="store_false",
+                        help="Disable vertical camera flip")
 
     # Flight overrides
     parser.add_argument("--alt", type=float, default=flt.get("default_altitude_agl_m", 20.0),
@@ -505,6 +512,7 @@ def main():
     cfg.setdefault("camera", {})["mount_pitch_deg"] = args.tilt
     cfg.setdefault("camera", {})["hfov_deg"] = args.hfov
     cfg.setdefault("camera", {})["shutter_us"] = args.shutter
+    cfg.setdefault("camera", {})["invert_vertical"] = args.invert_vertical
 
     cfg.setdefault("flight", {})["default_altitude_agl_m"] = args.alt
     cfg.setdefault("flight", {})["default_speed_mps"] = args.speed
