@@ -81,6 +81,24 @@ class TestPipelineFixes(unittest.TestCase):
             "AnalogueGain": 6.5,
         })
 
+    def test_mavlink_stop_flushes_and_closes_serial_port(self):
+        reader = PixhawkMavlinkReader(mock_if_missing=True)
+        mock_port = MagicMock()
+        mock_master = MagicMock()
+        mock_master.port = mock_port
+        reader._master = mock_master
+        reader.is_connected = True
+
+        reader.stop()
+
+        mock_port.reset_input_buffer.assert_called_once()
+        mock_port.reset_output_buffer.assert_called_once()
+        self.assertFalse(mock_port.dtr)
+        self.assertFalse(mock_port.rts)
+        mock_master.close.assert_called_once()
+        self.assertIsNone(reader._master)
+        self.assertFalse(reader.is_connected)
+
     def test_invert_vertical_frame_orientation(self):
         cam = ThreadedCamera.__new__(ThreadedCamera)
         frame = np.array([[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]]], dtype=np.uint8)

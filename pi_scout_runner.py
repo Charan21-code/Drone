@@ -215,8 +215,12 @@ class PiScoutPipeline:
         print("=" * 78 + "\n")
 
     def run(self):
-        self.initialize()
-        self.running = True
+        def _handle_sigterm(signum, frame):
+            print("\n[!] SIGTERM received, shutting down cleanly...")
+            self.running = False
+
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _handle_sigterm)
 
         frame_count = 0
         t_start = time.time()
@@ -225,6 +229,8 @@ class PiScoutPipeline:
         min_frame_time = 1.0 / max(1.0, self.target_fps)
 
         try:
+            self.initialize()
+            self.running = True
             while self.running:
                 t0 = time.time()
 
@@ -330,6 +336,7 @@ class PiScoutPipeline:
         except KeyboardInterrupt:
             print("\n[!] User interrupted mission.")
         finally:
+            signal.signal(signal.SIGTERM, prev_sigterm)
             self.shutdown()
 
     def _export_live_survivors(self, survivors: List[SurvivorTarget]):

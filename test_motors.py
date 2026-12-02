@@ -21,13 +21,16 @@ def test_motor(master, motor_number, throttle_percent, duration_sec):
 
 # Connect to Pixhawk
 master = mavutil.mavlink_connection('/dev/serial0', baud=921600)
-master.wait_heartbeat()
-print("Connected to Flight Controller.")
+try:
+    master.wait_heartbeat()
+    print("Connected to Flight Controller.")
 
-# Test Motors 1 through 4 sequentially
-# Warning: Ensure props are removed!
-for motor in range(1, 5):
-    test_motor(master, motor, throttle_percent=5, duration_sec=3)
-    time.sleep(4) # Wait for the motor to stop before testing the next one
+    # Test Motors 1 through 4 sequentially
+    # Warning: Ensure props are removed!
+    for motor in range(1, 5):
+        test_motor(master, motor, throttle_percent=5, duration_sec=3)
+        time.sleep(4) # Wait for the motor to stop before testing the next one
 
-print("Motor testing complete.")
+    print("Motor testing complete.")
+finally:
+    master.close()

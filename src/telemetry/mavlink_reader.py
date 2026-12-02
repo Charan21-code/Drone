@@ -90,28 +90,67 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         self._thread = threading.Thread(target=self._run_receiver, daemon=True, name="MAVLink-Receiver")
         self._thread.start()
 
-    def stop(self):
-        """Stops the receiver thread and closes connection."""
-        self._running = False
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.0)
-        if self._master:
+    def _close_master(self):
+        """Flushes serial buffers, drops DTR/RTS, and closes the MAVLink connection."""
+        master = self._master
+        self._master = None
+        self.is_connected = False
+        if master is None:
+            return
+        port = getattr(master, "port", None)
+        if port is not None and hasattr(port, "reset_input_buffer"):
             try:
-                self._master.close()
+                port.reset_input_buffer()
+                port.reset_output_buffer()
             except Exception:
                 pass
-            self._master = None
+            try:
+                port.dtr = False
+                port.rts = False
+            except Exception:
+                pass
+        try:
+            master.close()
+        except Exception:
+            pass
+
+    def stop(self):
+        """Stops the receiver thread and cleanly closes the serial/MAVLink connection."""
+        self._running = False
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._close_master()
 
     def _attempt_connection_to_port(self, port_str: str) -> bool:
+        if not self._running:
+            return False
         try:
             from pymavlink import mavutil
             print(f"[MAVLink] Connecting to Flight Controller on: {port_str} (baud: {self.baudrate})...")
             self._master = mavutil.mavlink_connection(port_str, baud=self.baudrate)
-            
-            # Wait for heartbeat with specified timeout (default 10s for USB handshake)
+
+            # Reset USB CDC DTR and flush any stale buffered bytes from a prior session
+            port = getattr(self._master, "port", None)
+            if port is not None and hasattr(port, "reset_input_buffer"):
+                try:
+                    port.dtr = False
+                    time.sleep(0.05)
+                    port.dtr = True
+                    port.reset_input_buffer()
+                    port.reset_output_buffer()
+                except Exception:
+                    pass
+
+            # Wait for heartbeat in 1s slices so stop() / Ctrl+C aborts promptly
             print(f"[MAVLink] Waiting up to {self.timeout_s:.0f}s for Cube Orange heartbeat...")
-            hb = self._master.wait_heartbeat(timeout=self.timeout_s)
-            if hb:
+            hb = None
+            deadline = time.time() + self.timeout_s
+            while self._running and time.time() < deadline:
+                slice_timeout = min(1.0, max(0.1, deadline - time.time()))
+                hb = self._master.wait_heartbeat(timeout=slice_timeout)
+                if hb:
+                    break
+            if hb and self._running:
                 self.is_connected = True
                 self.actual_port = port_str
                 # Read true source IDs from received heartbeat
@@ -151,15 +190,11 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
 
                 return True
             else:
-                try:
-                    self._master.close()
-                except Exception:
-                    pass
-                self._master = None
+                self._close_master()
                 return False
         except Exception as e:
             print(f"[MAVLink] Connection error on {port_str}: {e}")
-            self._master = None
+            self._close_master()
             return False
 
     def _connect(self) -> bool:
@@ -186,6 +221,8 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
 
         old_timeout = self.timeout_s
         for p in candidate_ports:
+            if not self._running:
+                break
             # Give USB CDC ports (ttyACM*) the full configured timeout (e.g. 10s), shorter for unused UARTs
             self.timeout_s = old_timeout if "ttyACM" in p else min(old_timeout, 3.0)
             if self._attempt_connection_to_port(p):
